@@ -1,77 +1,71 @@
 'use server';
 
-import { createClient } from '@/lib/supabase/server';
+import { adminDb } from '@/lib/firebase/admin';
 import { requireAdminRole } from '@/lib/auth/helpers';
 
 export async function getInternalTeam() {
-  await requireAdminRole(); // Or super_admin (which requireAdminRole permits)
-  const supabase = await createClient();
+  await requireAdminRole();
 
-  const { data: team, error } = await supabase
-    .from('profiles')
-    .select('*')
-    .in('role', ['admin', 'freelancer', 'team_member'])
-    .order('role', { ascending: true })
-    .order('name', { ascending: true });
+  try {
+    const snap = await adminDb
+      .collection('profiles')
+      .where('role', 'in', ['admin', 'freelancer', 'team_member'])
+      .get();
 
-  if (error) return { error: error.message, data: null };
+    const team = snap.docs.map((d: any) => ({ id: d.id, ...d.data() })) as any[];
 
-  // Get project assignment counts
-  const { data: assignments, error: assignmentsError } = await supabase
-    .from('team_assignments')
-    .select('user_id');
-    
-  if (assignmentsError) return { error: assignmentsError.message, data: null };
+    const assignSnap = await adminDb.collection('team_assignments').get();
+    const assignmentCounts = assignSnap.docs.reduce((acc: Record<string, number>, curr: any) => {
+      const uid = curr.data().user_id;
+      if (uid) acc[uid] = (acc[uid] || 0) + 1;
+      return acc;
+    }, {});
 
-  const assignmentCounts = assignments.reduce((acc: Record<string, number>, curr: any) => {
-    acc[curr.user_id] = (acc[curr.user_id] || 0) + 1;
-    return acc;
-  }, {});
+    const enrichedTeam = team.map((member: any) => ({
+      ...member,
+      assigned_projects_count: assignmentCounts[member.id] || 0,
+    }));
 
-  const enrichedTeam = team.map((member: any) => ({
-    ...member,
-    assigned_projects_count: assignmentCounts[member.id] || 0
-  }));
-
-  return { error: null, data: enrichedTeam };
+    return { error: null, data: enrichedTeam };
+  } catch (err: any) {
+    return { error: err.message, data: null };
+  }
 }
 
 export async function assignUserToProject(projectId: string, userId: string) {
   await requireAdminRole();
-  const supabase = await createClient();
 
-  // Check if already assigned
-  const { data: existing } = await supabase
-    .from('team_assignments')
-    .select('id')
-    .eq('project_id', projectId)
-    .eq('user_id', userId)
-    .single();
+  try {
+    const existing = await adminDb
+      .collection('team_assignments')
+      .where('project_id', '==', projectId)
+      .where('user_id', '==', userId)
+      .limit(1)
+      .get();
 
-  if (existing) {
-    return { error: 'User is already assigned to this project' };
-  }
+    if (!existing.empty) {
+      return { error: 'User is already assigned to this project' };
+    }
 
-  const { error } = await supabase
-    .from('team_assignments')
-    .insert({
+    await adminDb.collection('team_assignments').add({
       project_id: projectId,
-      user_id: userId
-    } as any);
+      user_id: userId,
+      created_at: new Date().toISOString(),
+    });
 
-  if (error) return { error: error.message };
-  return { success: true };
+    return { success: true };
+  } catch (err: any) {
+    return { error: err.message };
+  }
 }
 
 export async function removeUserFromProject(assignmentId: string) {
   await requireAdminRole();
-  const supabase = await createClient();
 
-  const { error } = await supabase
-    .from('team_assignments')
-    .delete()
-    .eq('id', assignmentId);
-
-  if (error) return { error: error.message };
-  return { success: true };
+  try {
+    await adminDb.collection('team_assignments').doc(assignmentId).delete();
+    return { success: true };
+  } catch (err: any) {
+    return { error: err.message };
+  }
 }

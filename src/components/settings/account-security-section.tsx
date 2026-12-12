@@ -1,10 +1,10 @@
 'use client';
 
 import { useState } from 'react';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
-import { createClient } from '@/lib/supabase/client';
+import { forgotPassword } from '@/lib/auth/actions';
 import { Mail, Shield, AlertTriangle } from 'lucide-react';
 
 export function AccountSecuritySection({ email }: { email: string }) {
@@ -12,14 +12,11 @@ export function AccountSecuritySection({ email }: { email: string }) {
 
   const handlePasswordReset = async () => {
     setIsSending(true);
-    const supabase = createClient();
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/auth/update-password`,
-    });
-    
+    const res = await forgotPassword(email);
     setIsSending(false);
-    if (error) {
-      toast.error(error.message);
+
+    if (res.error) {
+      toast.error(res.error);
     } else {
       toast.success('Check your inbox for a password reset link.');
     }

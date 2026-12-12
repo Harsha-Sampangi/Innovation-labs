@@ -1,27 +1,17 @@
 'use server';
 
-import { createClient } from '@/lib/supabase/server';
+import { adminDb } from '@/lib/firebase/admin';
+import { getCurrentUser } from '@/lib/firebase/server';
 import { getWorkspaceProjectById } from './workspace-access';
 import type { UserRole } from '@/types/database';
 
-// Verify internal role
 async function verifyInternalRole() {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-
+  const user = await getCurrentUser();
   if (!user) {
     return { authorized: false, role: null, user: null };
   }
 
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('role')
-    .eq('id', user.id)
-    .single();
-
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const role = (profile as any)?.role as UserRole | undefined;
-
+  const role = user.role;
   if (!role || role === 'student') {
     return { authorized: false, role, user };
   }
@@ -32,29 +22,32 @@ async function verifyInternalRole() {
 export async function getDashboardStats() {
   const { authorized, role } = await verifyInternalRole();
   if (!authorized) return { error: 'Unauthorized', data: null };
-  if (role !== 'admin') return { error: 'Admin access required', data: null };
+  if (role !== 'admin' && role !== 'super_admin') return { error: 'Admin access required', data: null };
 
-  const supabase = await createClient();
-  
-  const [
-    { count: totalStudents },
-    { count: activeProjects },
-    { count: pendingLeads }
-  ] = await Promise.all([
-    supabase.from('profiles').select('*', { count: 'exact', head: true }).eq('role', 'student'),
-    supabase.from('projects').select('*', { count: 'exact', head: true }).neq('status', 'completed').neq('status', 'cancelled'),
-    supabase.from('leads').select('*', { count: 'exact', head: true }).in('status', ['requirement_received', 'consultation_scheduled'])
-  ]);
+  try {
+    const [studentsSnap, projectsSnap, leadsSnap] = await Promise.all([
+      adminDb.collection('profiles').where('role', '==', 'student').get(),
+      adminDb.collection('projects').get(),
+      adminDb.collection('leads').where('status', 'in', ['requirement_received', 'consultation_scheduled']).get(),
+    ]);
 
-  return {
-    error: null,
-    data: {
-      totalStudents: totalStudents || 0,
-      activeProjects: activeProjects || 0,
-      pendingLeads: pendingLeads || 0,
-      revenue: 0 // Would come from payments table
-    }
-  };
+    const activeProjects = projectsSnap.docs.filter((d: any) => {
+      const st = d.data().status;
+      return st !== 'completed' && st !== 'cancelled';
+    }).length;
+
+    return {
+      error: null,
+      data: {
+        totalStudents: studentsSnap.size,
+        activeProjects,
+        pendingLeads: leadsSnap.size,
+        revenue: 0,
+      },
+    };
+  } catch (err: any) {
+    return { error: err.message, data: null };
+  }
 }
 
 export async function getAdminLeads() {
@@ -62,72 +55,84 @@ export async function getAdminLeads() {
   if (!authorized) return { error: 'Unauthorized', data: null };
   if (role === 'freelancer') return { error: 'Freelancers cannot view leads', data: null };
 
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from('leads')
-    .select('*')
-    .order('created_at', { ascending: false });
-
-  if (error) return { error: error.message, data: null };
-  return { error: null, data };
+  try {
+    const snap = await adminDb.collection('leads').orderBy('created_at', 'desc').get();
+    const data = snap.docs.map((d: any) => ({ id: d.id, ...d.data() }));
+    return { error: null, data };
+  } catch (err: any) {
+    // Fallback without orderBy index if needed
+    try {
+      const snap = await adminDb.collection('leads').get();
+      const data = snap.docs.map((d: any) => ({ id: d.id, ...d.data() }));
+      return { error: null, data };
+    } catch (e: any) {
+      return { error: e.message, data: null };
+    }
+  }
 }
 
 export async function getAdminProjects() {
   const { authorized, role, user } = await verifyInternalRole();
   if (!authorized || !user) return { error: 'Unauthorized', data: null };
 
-  const supabase = await createClient();
-  
-  if (role === 'freelancer') {
-    // Freelancers only see assigned projects
-    const { data: assignments } = await supabase
-      .from('team_assignments')
-      .select('project_id')
-      .eq('user_id', user.id);
-      
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const projectIds = assignments?.map((a: any) => a.project_id) || [];
-    
-    if (projectIds.length === 0) {
-      return { error: null, data: [] };
+  try {
+    let projectDocs: any[] = [];
+
+    if (role === 'freelancer') {
+      const assignSnap = await adminDb
+        .collection('team_assignments')
+        .where('user_id', '==', user.uid)
+        .get();
+
+      const projectIds = assignSnap.docs.map((d: any) => d.data().project_id).filter(Boolean);
+      if (projectIds.length === 0) {
+        return { error: null, data: [] };
+      }
+
+      const pSnaps = await Promise.all(
+        projectIds.map((id: string) => adminDb.collection('projects').doc(id).get())
+      );
+      projectDocs = pSnaps.filter((d: any) => d.exists);
+    } else {
+      const snap = await adminDb.collection('projects').get();
+      projectDocs = snap.docs;
     }
 
-    const { data, error } = await supabase
-      .from('projects')
-      .select(`
-        *,
-        profiles:student_id (name)
-      `)
-      .in('id', projectIds)
-      .order('created_at', { ascending: false });
+    const projects = await Promise.all(
+      projectDocs.map(async (doc: any) => {
+        const data = doc.data() || {};
+        let studentName = 'Student';
+        if (data.student_id) {
+          const sDoc = await adminDb.collection('profiles').doc(data.student_id).get();
+          if (sDoc.exists) studentName = sDoc.data()?.name || studentName;
+        }
+        return {
+          id: doc.id,
+          ...data,
+          profiles: { name: studentName },
+        };
+      })
+    );
 
-    return { error: error?.message || null, data };
-  } else {
-    // Admins and Team Members see all projects
-    const { data, error } = await supabase
-      .from('projects')
-      .select(`
-        *,
-        profiles:student_id (name)
-      `)
-      .order('created_at', { ascending: false });
-
-    return { error: error?.message || null, data };
+    return { error: null, data: projects };
+  } catch (err: any) {
+    return { error: err.message, data: null };
   }
 }
 
 export async function getPlatformUsers() {
   const { authorized, role } = await verifyInternalRole();
-  if (!authorized || role !== 'admin') return { error: 'Admin access required', data: null };
+  if (!authorized || (role !== 'admin' && role !== 'super_admin')) {
+    return { error: 'Admin access required', data: null };
+  }
 
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from('profiles')
-    .select('*')
-    .order('created_at', { ascending: false });
-
-  if (error) return { error: error.message, data: null };
-  return { error: null, data };
+  try {
+    const snap = await adminDb.collection('profiles').get();
+    const data = snap.docs.map((d: any) => ({ id: d.id, ...d.data() }));
+    return { error: null, data };
+  } catch (err: any) {
+    return { error: err.message, data: null };
+  }
 }
 
 export async function getAdminProjectDetails(projectId: string) {

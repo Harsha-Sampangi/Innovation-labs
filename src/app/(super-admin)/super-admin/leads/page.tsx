@@ -97,11 +97,11 @@ export default async function SuperAdminLeadsPage() {
                     <span className="text-sm text-muted-foreground hidden md:inline-block">
                       {new Date(lead.created_at).toLocaleDateString()}
                     </span>
-                    <Button variant="outline" size="sm" asChild>
-                      <Link href={`/super-admin/leads/${lead.id}`}>
+                    <Link href={`/super-admin/leads/${lead.id}`}>
+                      <Button variant="outline" size="sm">
                         View Details <ArrowRight className="ml-2 h-4 w-4" />
-                      </Link>
-                    </Button>
+                      </Button>
+                    </Link>
                   </div>
                 </div>
               ))

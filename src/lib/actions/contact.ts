@@ -1,6 +1,6 @@
 'use server';
 
-import { createClient } from '@/lib/supabase/server';
+import { adminDb } from '@/lib/firebase/admin';
 import { contactSchema, type ContactFormData } from '@/lib/validations';
 
 export async function submitContactMessage(formData: ContactFormData) {
@@ -9,18 +9,18 @@ export async function submitContactMessage(formData: ContactFormData) {
     return { error: 'Invalid form data.' };
   }
 
-  const supabase = await createClient();
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { error } = await (supabase as any).from('contact_messages').insert({
-    name: parsed.data.name,
-    email: parsed.data.email,
-    subject: parsed.data.subject,
-    message: parsed.data.message,
-  });
+  try {
+    await adminDb.collection('contact_messages').add({
+      name: parsed.data.name,
+      email: parsed.data.email,
+      subject: parsed.data.subject,
+      message: parsed.data.message,
+      created_at: new Date().toISOString(),
+    });
 
-  if (error) {
+    return { success: true };
+  } catch (error) {
+    console.error('Contact submit error:', error);
     return { error: 'Failed to send message. Please try again.' };
   }
-
-  return { success: true };
 }

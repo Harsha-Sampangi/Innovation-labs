@@ -1,10 +1,10 @@
-import { createClient } from '@/lib/supabase/server';
+import { adminDb } from '@/lib/firebase/admin';
 import { requireAdminRole } from '@/lib/auth/helpers';
 import { notFound } from 'next/navigation';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { ArrowLeft, Briefcase, Mail, Phone, School, User, CheckCircle } from 'lucide-react';
+import { ArrowLeft, Briefcase, Mail, Phone, School, CheckCircle } from 'lucide-react';
 import Link from 'next/link';
 import { LeadConversionClient } from './conversion-client';
 
@@ -12,18 +12,14 @@ export default async function LeadDetailPage({ params }: { params: Promise<{ id:
   await requireAdminRole();
   const resolvedParams = await params;
   const leadId = resolvedParams.id;
-  const supabase = await createClient();
 
-  const { data: lead, error } = await supabase
-    .from('leads')
-    .select('*')
-    .eq('id', leadId)
-    .single();
+  const docSnap = await adminDb.collection('leads').doc(leadId).get();
 
-  if (error || !lead) {
+  if (!docSnap.exists) {
     notFound();
   }
 
+  const lead = { id: docSnap.id, ...docSnap.data() } as any;
   const isConverted = !!lead.converted_to_project_id;
 
   const getStatusBadge = (status: string) => {
@@ -40,7 +36,7 @@ export default async function LeadDetailPage({ params }: { params: Promise<{ id:
       case 'rejected':
         return <Badge variant="destructive" className="bg-destructive/10 text-destructive border-destructive/20 text-sm">Rejected</Badge>;
       default:
-        return <Badge variant="outline" className="text-sm">{status.replace('_', ' ')}</Badge>;
+        return <Badge variant="outline" className="text-sm">{status?.replace('_', ' ') || 'New'}</Badge>;
     }
   };
 

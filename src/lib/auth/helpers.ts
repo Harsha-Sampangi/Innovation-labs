@@ -1,22 +1,23 @@
-import { createClient } from '@/lib/supabase/server';
-import { UserRole } from '@/types/database';
+import { getCurrentUser as getFirebaseUser } from '@/lib/firebase/server';
+import { adminDb } from '@/lib/firebase/admin';
+import type { UserRole } from '@/types/database';
 
 export async function getCurrentUser() {
-  const supabase = await createClient();
-  const { data: { user }, error } = await supabase.auth.getUser();
-  if (error || !user) return null;
-  return user;
+  const user = await getFirebaseUser();
+  if (!user) return null;
+  return {
+    id: user.uid,
+    email: user.email,
+    user_metadata: { name: user.name },
+  };
 }
 
 export async function getCurrentUserWithProfile() {
   const user = await getCurrentUser();
   if (!user) return null;
 
-  const supabase = await createClient();
-  const { data: profile } = await (supabase.from('profiles') as any)
-    .select('role')
-    .eq('id', user.id)
-    .single();
+  const profileDoc = await adminDb.collection('profiles').doc(user.id).get();
+  const profile = profileDoc.exists ? profileDoc.data() : { role: 'student' };
 
   return { user, profile };
 }

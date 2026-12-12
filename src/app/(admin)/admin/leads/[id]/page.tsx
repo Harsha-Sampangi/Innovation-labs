@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { createClient } from '@/lib/supabase/client';
+import { db } from '@/lib/firebase/client';
+import { doc, getDoc } from 'firebase/firestore';
 import { updateLeadStatus, convertLeadToProject } from '@/lib/actions/admin-lead-actions';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -21,7 +22,6 @@ export default function AdminLeadDetailPage() {
   const params = useParams();
   const router = useRouter();
   const leadId = params.id as string;
-  const supabase = createClient() as import('@supabase/supabase-js').SupabaseClient<import('@/types/database').Database>;
 
   const [lead, setLead] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -35,21 +35,22 @@ export default function AdminLeadDetailPage() {
 
   useEffect(() => {
     async function fetchLead() {
-      const { data, error } = await (supabase.from('leads') as any)
-        .select('*')
-        .eq('id', leadId)
-        .single();
-        
-      if (!error && data) {
-        setLead(data);
-        setStatus(data.status);
-        setNotes(data.notes || '');
-        setProjectName(`${data.project_type.replace('_', ' ').replace(/\b\w/g, (l: string) => l.toUpperCase())} for ${data.full_name}`);
+      try {
+        const snap = await getDoc(doc(db, 'leads', leadId));
+        if (snap.exists()) {
+          const data = { id: snap.id, ...snap.data() } as any;
+          setLead(data);
+          setStatus(data.status);
+          setNotes(data.notes || '');
+          setProjectName(`${data.project_type?.replace('_', ' ').replace(/\b\w/g, (l: string) => l.toUpperCase()) || 'Project'} for ${data.full_name}`);
+        }
+      } catch (e) {
+        console.error('Error fetching lead:', e);
       }
       setLoading(false);
     }
     fetchLead();
-  }, [leadId, supabase]);
+  }, [leadId]);
 
   const handleUpdateLead = async () => {
     setIsUpdating(true);

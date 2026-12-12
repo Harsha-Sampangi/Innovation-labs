@@ -1,6 +1,6 @@
 'use server';
 
-import { createClient } from '@/lib/supabase/server';
+import { adminDb } from '@/lib/firebase/admin';
 import { revalidatePath } from 'next/cache';
 import { resolveProjectAccess } from './workspace-access';
 
@@ -14,13 +14,10 @@ export async function createDeliverable(
   const { hasAccess, role, error } = await resolveProjectAccess(projectId);
   if (!hasAccess) return { error: error || 'Unauthorized' };
 
-  // Only admins, super admins, and freelancers can upload
   if (role === 'student') return { error: 'Students cannot upload deliverables' };
 
-  const supabase = await createClient();
-  const { error: insertError } = await supabase
-    .from('deliverables')
-    .insert({
+  try {
+    await adminDb.collection('deliverables').add({
       project_id: projectId,
       title,
       description: null,
@@ -29,13 +26,15 @@ export async function createDeliverable(
       file_type: null,
       file_size: fileSize,
       version: '1.0',
-      uploaded_by: null
-    } as any);
+      uploaded_by: null,
+      created_at: new Date().toISOString(),
+    });
 
-  if (insertError) return { error: insertError.message };
-  
-  revalidatePath(`/admin/projects/${projectId}`);
-  revalidatePath(`/freelancer/projects/${projectId}`);
-  revalidatePath(`/super-admin/projects/${projectId}`);
-  return { error: null };
+    revalidatePath(`/admin/projects/${projectId}`);
+    revalidatePath(`/freelancer/projects/${projectId}`);
+    revalidatePath(`/super-admin/projects/${projectId}`);
+    return { error: null };
+  } catch (err: any) {
+    return { error: err.message || 'Failed to create deliverable' };
+  }
 }

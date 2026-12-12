@@ -1,9 +1,10 @@
 'use client';
 
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
+import { db } from '@/lib/firebase/client';
+import { collection, query, where, orderBy, limit, onSnapshot, doc, updateDoc } from 'firebase/firestore';
 import { useAuth } from '@/hooks/use-auth';
-import { Notification } from '@/types/database';
+import type { Notification } from '@/types/database';
 
 interface NotificationContextType {
   notifications: Notification[];
@@ -17,50 +18,37 @@ const NotificationContext = createContext<NotificationContextType | undefined>(u
 export function NotificationProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
   const [notifications, setNotifications] = useState<Notification[]>([]);
-  const supabase = createClient();
 
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      setNotifications([]);
+      return;
+    }
 
-    // Fetch initial notifications
-    const fetchNotifications = async () => {
-      const { data, error } = await supabase
-        .from('notifications')
-        .select('*')
-        .eq('user_id', user.id)
-        .order('created_at', { ascending: false })
-        .limit(50);
+    const notifsRef = collection(db, 'notifications');
+    const q = query(
+      notifsRef,
+      where('user_id', '==', user.id),
+      orderBy('created_at', 'desc'),
+      limit(50)
+    );
 
-      if (!error && data) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        setNotifications(data as any[]);
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const items = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...d.data(),
+        })) as Notification[];
+        setNotifications(items);
+      },
+      (err) => {
+        console.error('Notification subscription error:', err);
       }
-    };
+    );
 
-    fetchNotifications();
-
-    // Subscribe to new notifications
-    const channel = supabase
-      .channel('notifications_channel')
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'notifications',
-          filter: `user_id=eq.${user.id}`,
-        },
-        (payload) => {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          setNotifications((prev) => [payload.new as any, ...prev]);
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [user, supabase]);
+    return () => unsubscribe();
+  }, [user]);
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
@@ -68,23 +56,31 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     setNotifications((prev) =>
       prev.map((n) => (n.id === id ? { ...n, is_read: true } : n))
     );
-    // @ts-expect-error - Supabase generic type inference issues with update payload
-    await supabase.from('notifications').update({ is_read: true }).eq('id', id);
+    try {
+      await updateDoc(doc(db, 'notifications', id), { is_read: true });
+    } catch (e) {
+      console.error('Error marking notification as read:', e);
+    }
   };
 
   const markAllAsRead = async () => {
     setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
-    await supabase
-      .from('notifications')
-      // @ts-expect-error - Supabase generic type inference issues with update payload
-      .update({ is_read: true })
-      .eq('user_id', user!.id)
-      .eq('is_read', false);
+    const unread = notifications.filter((n) => !n.is_read);
+    await Promise.all(
+      unread.map((n) =>
+        updateDoc(doc(db, 'notifications', n.id), { is_read: true }).catch(() => {})
+      )
+    );
   };
 
   return (
     <NotificationContext.Provider
-      value={{ notifications, unreadCount, markAsRead, markAllAsRead }}
+      value={{
+        notifications,
+        unreadCount,
+        markAsRead,
+        markAllAsRead,
+      }}
     >
       {children}
     </NotificationContext.Provider>
@@ -93,7 +89,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
 export function useNotifications() {
   const context = useContext(NotificationContext);
-  if (context === undefined) {
+  if (!context) {
     throw new Error('useNotifications must be used within a NotificationProvider');
   }
   return context;

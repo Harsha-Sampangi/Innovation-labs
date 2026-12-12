@@ -1,13 +1,13 @@
 'use client';
 
 import { useEffect, useState, useCallback } from 'react';
-import { createClient } from '@/lib/supabase/client';
-import type { User, Session } from '@supabase/supabase-js';
+import { auth, db } from '@/lib/firebase/client';
+import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
 import type { Profile, UserRole } from '@/types/database';
 
 interface AuthState {
-  user: User | null;
-  session: Session | null;
+  user: { id: string; email?: string | null; name?: string | null } | null;
   profile: Profile | null;
   role: UserRole | null;
   loading: boolean;
@@ -16,73 +16,52 @@ interface AuthState {
 export function useAuth() {
   const [state, setState] = useState<AuthState>({
     user: null,
-    session: null,
     profile: null,
     role: null,
     loading: true,
   });
 
-  const supabase = createClient();
-
-  const fetchProfile = useCallback(
-    async (userId: string) => {
-      const { data } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', userId)
-        .single();
-
-      return data as Profile | null;
-    },
-    [supabase]
-  );
+  const fetchProfile = useCallback(async (userId: string): Promise<Profile | null> => {
+    try {
+      const snap = await getDoc(doc(db, 'profiles', userId));
+      if (!snap.exists()) return null;
+      return { id: snap.id, ...snap.data() } as Profile;
+    } catch (err) {
+      console.error('Error fetching profile:', err);
+      return null;
+    }
+  }, []);
 
   useEffect(() => {
-    // Get initial session
-    const getInitialSession = async () => {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser: FirebaseUser | null) => {
+      if (fbUser) {
+        // Sync cookie session
+        try {
+          const idToken = await fbUser.getIdToken();
+          await fetch('/api/auth/session', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ idToken }),
+          });
+        } catch (e) {
+          console.error('Error syncing session cookie:', e);
+        }
 
-      if (session?.user) {
-        const profile = await fetchProfile(session.user.id);
+        const profile = await fetchProfile(fbUser.uid);
         setState({
-          user: session.user,
-          session,
+          user: {
+            id: fbUser.uid,
+            email: fbUser.email,
+            name: fbUser.displayName,
+          },
           profile,
-          role: profile?.role ?? null,
+          role: profile?.role ?? 'student',
           loading: false,
         });
       } else {
+        fetch('/api/auth/session', { method: 'DELETE' }).catch(() => {});
         setState({
           user: null,
-          session: null,
-          profile: null,
-          role: null,
-          loading: false,
-        });
-      }
-    };
-
-    getInitialSession();
-
-    // Listen for auth state changes
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (session?.user) {
-        const profile = await fetchProfile(session.user.id);
-        setState({
-          user: session.user,
-          session,
-          profile,
-          role: profile?.role ?? null,
-          loading: false,
-        });
-      } else {
-        setState({
-          user: null,
-          session: null,
           profile: null,
           role: null,
           loading: false,
@@ -90,10 +69,8 @@ export function useAuth() {
       }
     });
 
-    return () => {
-      subscription.unsubscribe();
-    };
-  }, [supabase, fetchProfile]);
+    return () => unsubscribe();
+  }, [fetchProfile]);
 
   return state;
 }
